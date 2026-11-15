@@ -3,7 +3,7 @@
 ;; Copyright (C) 2026
 
 ;; Author: esx.el contributors
-;; Version: 0.2.0
+;; Version: 0.2.1
 ;; Package-Requires: ((emacs "29.1"))
 ;; Keywords: languages, javascript, repl
 ;; URL: https://github.com/rsooio/esx.el
