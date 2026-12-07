@@ -240,30 +240,20 @@ IS-ERROR selects the error face; RESULT selects the result face."
 
 (defun esx-repl--handle-response (message)
   "Handle one eval response MESSAGE in the REPL."
-  (when (esx--has message "out")
-    (esx-repl--insert-output (esx--get message "out")))
-  (when (esx--has message "err")
-    (esx-repl--insert-output (esx--get message "err") t))
-  (when (esx--has message "value")
-    (esx-repl--insert-output (concat (esx--get message "value") "\n") nil t))
-  (when (esx--has message "ex")
+  (when (assq 'value message)
     (esx-repl--insert-output
-     (concat (or (esx--error-text (esx--get message "ex")) "Evaluation error")
-             "\n")
-     t))
-  (when (esx--status-p message "done")
+     (concat (esx--value-text (alist-get 'value message)) "\n") nil t))
+  (when-let* ((error (alist-get 'ex message)))
+    (esx-repl--insert-output
+     (concat (or (esx--error-text error) "Evaluation error") "\n") t))
+  (when (esx--terminal-p message)
     (esx-repl--insert-prompt)))
 
 (defun esx-repl--send-eval (input)
   "Send INPUT to the server for the current REPL namespace."
   (let ((buffer (current-buffer)))
     (esx-request
-     "eval"
-     (list (cons "code" input)
-           (cons "ns" esx-repl-ns)
-           (cons "file" (or buffer-file-name ""))
-           (cons "line" "1")
-           (cons "column" "1"))
+     input esx-repl-ns
      (lambda (message)
        (when (buffer-live-p buffer)
          (with-current-buffer buffer

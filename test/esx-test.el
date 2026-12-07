@@ -10,8 +10,7 @@
                     (file-name-directory (or load-file-name buffer-file-name))))
 
 (defun esx-test--start ()
-  (setq esx-server-command (list "node" esx-test--server)
-        esx-connection-timeout 5)
+  (setq esx-server-command (list "node" esx-test--server))
   (esx-start))
 
 (defun esx-test--wait-for (predicate &optional timeout)
@@ -43,19 +42,80 @@
 
 (ert-deftest esx-client-eval ()
   (esx-test--with-server
-   (let ((messages (esx-request-sync
-                    "eval"
-                    (list (cons "code" "1+1") (cons "ns" "user")))))
-     (should (equal "mock:user:1+1" (esx--response-value messages)))
-     (should-not (esx--response-error messages)))))
+   (let (messages)
+     (esx-request "1+1" "user"
+                  (lambda (message) (push message messages)))
+     (should (esx-test--wait-for
+              (lambda () (and messages (esx--terminal-p (car messages))))))
+     (should (equal "mock:user:1+1" (alist-get 'value (car messages)))))))
 
 (ert-deftest esx-client-eval-error ()
   (esx-test--with-server
-   (let* ((messages (esx-request-sync
-                     "eval"
-                     (list (cons "code" "throw new Error()") (cons "ns" "user"))))
-          (error (esx--response-error messages)))
-     (should (equal "Error: boom" (esx--error-text error))))))
+   (let (messages)
+     (esx-request "throw new Error()" "user"
+                  (lambda (message) (push message messages)))
+     (should (esx-test--wait-for
+              (lambda () (and messages (esx--terminal-p (car messages))))))
+     (should (equal "Error: boom"
+                    (esx--error-text (alist-get 'ex (car messages))))))))
+
+(ert-deftest esx-normalize-result ()
+  (let ((message (esx--normalize-message
+                  '((id . "1") (status . "done") (result . 2)))))
+    (should (equal "done" (alist-get 'status message)))
+    (should (equal 2 (alist-get 'value message)))))
+
+(ert-deftest esx-normalize-error ()
+  (let* ((message (esx--normalize-message
+                   '((id . "1") (status . "error") (message . "boom"))))
+         (error (alist-get 'ex message)))
+    (should (equal "error" (alist-get 'status message)))
+    (should (equal "Error: boom" (esx--error-text error)))))
+
+(ert-deftest esx-value-text ()
+  (should (equal "2" (esx--value-text 2)))
+  (should (equal "[1, 2]" (esx--value-text [1 2])))
+  (should (equal "{\"a\": 1}" (esx--value-text '((a . 1)))))
+  (should (equal "false" (esx--value-text :json-false)))
+  (should (equal "null" (esx--value-text :json-null)))
+  (should (equal "{}" (esx--value-text nil)))
+  (should (equal "hello" (esx--value-text "hello"))))
+
+(ert-deftest esx-empty-line-is-output ()
+  (let (output)
+    (let ((esx-output-functions
+           (list (lambda (text is-error)
+                   (push (cons text is-error) output)))))
+      (esx--handle-line "")
+      (should (equal '("\n") (mapcar #'car output))))))
+
+(ert-deftest esx-json-output-line ()
+  (let (output)
+    (let ((esx-output-functions
+           (list (lambda (text is-error)
+                   (push (cons text is-error) output)))))
+      (esx--handle-line "{\"a\":1}")
+      (should (equal '("{\"a\":1}\n") (mapcar #'car output))))))
+
+(ert-deftest esx-handle-line-dispatches-response ()
+  (let ((esx--connection (esx--make-connection
+                          :pending (make-hash-table :test #'equal)))
+        messages)
+    (puthash "id" (lambda (message) (push message messages))
+             (esx-connection-pending esx--connection))
+    (esx--handle-line "{\"id\":\"id\",\"status\":\"done\",\"result\":2}")
+    (should (equal "done" (alist-get 'status (car messages))))
+    (should (equal 2 (alist-get 'value (car messages))))))
+
+(ert-deftest esx-unmatched-response-is-output ()
+  (let ((esx--connection (esx--make-connection
+                          :pending (make-hash-table :test #'equal)))
+        output)
+    (let ((esx-output-functions
+           (list (lambda (text is-error) (push text output)))))
+      (esx--handle-line "{\"id\":\"x\",\"status\":\"done\",\"result\":2}")
+      (should (equal '("{\"id\":\"x\",\"status\":\"done\",\"result\":2}\n")
+                     output)))))
 
 (ert-deftest esx-code-bounds-region ()
   (with-temp-buffer
@@ -265,8 +325,22 @@
        (current-buffer)
        position
        tick
-       (list (cons 'status '("done"))
+       (list (cons 'status "done")
              (cons 'value "42")))
+      (should-not (esx-test--result-overlays (current-buffer))))))
+
+(ert-deftest esx-stale-flag-discards-result ()
+  (with-temp-buffer
+    (insert "1+1\n")
+    (let ((tick (buffer-chars-modified-tick))
+          (position (copy-marker (point-max))))
+      (esx--handle-eval-response
+       (current-buffer)
+       position
+       tick
+       (list (cons 'status "done")
+             (cons 'value "42"))
+       t)
       (should-not (esx-test--result-overlays (current-buffer))))))
 
 

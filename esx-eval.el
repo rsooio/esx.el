@@ -70,6 +70,9 @@
 (defvar-local esx--result-overlays nil
   "Result overlays created in this buffer.")
 
+(defvar-local esx--eval-generation 0
+  "Generation of the latest eval in this buffer.")
+
 (defun esx--ensure-result-hooks ()
   "Install the buffer-local overlay cleanup hook."
   (add-hook 'after-change-functions
@@ -130,7 +133,7 @@ Use the active region, or the top-level node at point."
 
 (defun esx--result-text (value)
   "Format VALUE for an inline overlay."
-  (let ((text (replace-regexp-in-string "[\n\r]+" " " value)))
+  (let ((text (replace-regexp-in-string "[\n\r]+" " " (esx--value-text value))))
     (if (> (length text) esx-result-max-length)
         (concat (substring text 0 esx-result-max-length) "…")
       text)))
@@ -166,28 +169,23 @@ Use the active region, or the top-level node at point."
        (with-current-buffer buffer
          (= tick (buffer-chars-modified-tick)))))
 
-(defun esx--handle-eval-response (buffer position tick message)
+(defun esx--handle-eval-response (buffer position tick message &optional stale)
   "Handle one eval response MESSAGE for BUFFER at POSITION.
-TICK is the buffer modification tick captured when the eval started."
-  (when (esx--has message "out")
-    (esx-repl--ensure-buffer)
-    (esx-repl--insert-output (esx--get message "out")))
-  (when (esx--has message "err")
-    (esx-repl--ensure-buffer)
-    (esx-repl--insert-output (esx--get message "err") t))
-  (when (esx--has message "value")
+TICK is the buffer modification tick captured when the eval started.
+When STALE is non-nil, ignore the result and error."
+  (when (and (not stale) (assq 'value message))
     (if (esx--buffer-unchanged-p buffer tick)
-        (esx--display-result buffer position (esx--get message "value"))
+        (esx--display-result buffer position (alist-get 'value message))
       (message "ESX: result discarded because the buffer changed")))
-  (when (esx--has message "ex")
-    (if (esx--buffer-unchanged-p buffer tick)
-        (esx--display-error buffer position (esx--get message "ex"))
-      (message "ESX: error discarded because the buffer changed"))
-    (esx-repl--ensure-buffer)
-    (esx-repl--insert-output
-     (concat (or (esx--error-text (esx--get message "ex")) "Evaluation error")
-             "\n")
-     t)))
+  (when (and (not stale) (alist-get 'ex message))
+    (let ((error (alist-get 'ex message)))
+      (if (esx--buffer-unchanged-p buffer tick)
+          (esx--display-error buffer position error)
+        (message "ESX: error discarded because the buffer changed"))
+      (esx-repl--ensure-buffer)
+      (esx-repl--insert-output
+       (concat (or (esx--error-text error) "Evaluation error") "\n")
+       t))))
 
 ;;;###autoload
 (defun esx-eval (&optional prefix)
@@ -207,21 +205,17 @@ Results are shown inline; stdout/stderr go to the REPL."
            (ns (if prefix (esx-current-ns) (esx-default-ns))))
       (when (string-empty-p code)
         (user-error "Nothing to evaluate"))
-      (esx--clear-result-overlays buffer)
-      (esx-repl--ensure-buffer)
-      (esx-request
-       "eval"
-       (list (cons "code" code)
-             (cons "ns" ns)
-             (cons "file" (or buffer-file-name ""))
-             (cons "line" (number-to-string (line-number-at-pos start)))
-             (cons "column" (number-to-string
-                             (save-excursion
-                               (goto-char start)
-                               (current-column)))))
-       (lambda (message)
-         (esx--handle-eval-response buffer position tick message))
-       esx-eval-timeout))))
+      (let ((generation (cl-incf esx--eval-generation)))
+        (esx--clear-result-overlays buffer)
+        (esx-repl--ensure-buffer)
+        (esx-request
+         code ns
+         (lambda (message)
+           (let ((stale (not (and (buffer-live-p buffer)
+                                  (with-current-buffer buffer
+                                    (= generation esx--eval-generation))))))
+             (esx--handle-eval-response buffer position tick message stale)))
+         esx-eval-timeout)))))
 
 (provide 'esx-eval)
 ;;; esx-eval.el ends here
